@@ -21,17 +21,30 @@ import {
     type StorefrontSearchRepositoryPort,
 } from '@/modules/storefront/application/ports/storefront-search.repository.port';
 import type {
+    StorefrontImageEmbedding,
     StorefrontImageSearchCandidate,
     StorefrontImageSearchFilters,
     StorefrontImageSearchMode,
     StorefrontImageSearchResponse,
 } from '@/modules/storefront/application/types/image-search/image-search.type';
+import {
+    canKeepKeyboardLayoutCandidate,
+    getKeyboardVisualIntent,
+    MAX_KEYBOARD_RERANK_CANDIDATES,
+    prioritizeCompleteKeyboardCandidates,
+} from '@/modules/storefront/application/services/storefront/image-search/keyboard-visual-intent';
+import {
+    findConflictingCatalogIds,
+    findConflictingVisualTraits,
+} from '@/modules/storefront/application/services/storefront/image-search/focused-visual-traits/focused-visual-traits';
 import { StorefrontProductsService } from '@/modules/storefront/application/services/storefront/products/storefront-products.service';
 import type { StorefrontProduct } from '@/modules/storefront/application/types/products/storefront-product.type';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGE_CANDIDATES = 500;
 const MAX_SIMILARITY_GAP = 0.05;
+const MAX_FOCUSED_REPLACEMENT_GAP = 0.03;
+const NEAR_EXACT_IMAGE_SCORE = 0.95;
 const SIMILARITY_COMPARISON_TOLERANCE = 1e-9;
 const MIN_DETAIL_REFERENCE_SIMILARITY = 0.8;
 const MIN_DETAIL_VIEW_SIMILARITY = 0.75;
@@ -83,6 +96,12 @@ export class StorefrontImageSearchService {
                     ? { focusedRegion: true as const }
                     : {}),
             });
+            // Ghi rank cuối để thay trang hoặc bộ lọc không cần đọc lại vector ảnh.
+            imageCandidates = await this.refineVisualCandidates(
+                embedding,
+                imageCandidates,
+                filters,
+            );
             searchId = await this.recommendation.createSession(imageCandidates);
         } catch (error) {
             if (error instanceof BadRequestException) throw error;
@@ -127,6 +146,98 @@ export class StorefrontImageSearchService {
         return response;
     }
 
+    // Luồng chỉ có ảnh có thể đối chiếu đặc điểm trong vùng chọn và phân biệt bàn phím với phụ kiện.
+    // Dùng chung lần đọc tên cho hai điều kiện, giới hạn mười ứng viên. Lỗi đọc giữ thứ hạng gốc.
+    private async refineVisualCandidates(
+        embedding: StorefrontImageEmbedding,
+        candidates: StorefrontImageSearchCandidate[],
+        filters: StorefrontImageSearchFilters,
+    ): Promise<StorefrontImageSearchCandidate[]> {
+        const leadingScore = candidates[0]?.similarityScore;
+        if (leadingScore === undefined || this.hasText(filters)) {
+            return candidates;
+        }
+
+        // Chỉ lọc kiểu hàng khi có thể đọc tên cả danh sách ngắn; danh sách dài giữ chính sách cũ.
+        const traits =
+            filters.imageScope === 'region' &&
+            candidates.length <= MAX_KEYBOARD_RERANK_CANDIDATES
+                ? findConflictingVisualTraits(embedding)
+                : [];
+        const intent =
+            candidates.length >= 2
+                ? getKeyboardVisualIntent(embedding, leadingScore)
+                : undefined;
+        if (!intent && traits.length === 0) return candidates;
+
+        try {
+            const ids = candidates
+                .slice(0, MAX_KEYBOARD_RERANK_CANDIDATES)
+                .map(({ productId }) => productId);
+            const names =
+                await this.searchRepository.findImageSearchCandidateNames(ids);
+            const compatible = traits.length
+                ? await this.excludeConflictingVisualCandidates(
+                      candidates,
+                      findConflictingCatalogIds(names, traits),
+                  )
+                : candidates;
+            return intent
+                ? prioritizeCompleteKeyboardCandidates(
+                      compatible,
+                      names,
+                      intent,
+                  )
+                : compatible;
+        } catch (error) {
+            this.logger.warn(
+                `Image catalog type review unavailable: ${error instanceof Error ? error.constructor.name : 'unknown'}`,
+            );
+            return candidates;
+        }
+    }
+
+    // Khi mốc sai kiểu, ứng viên thay thế phải có điểm ảnh đủ gần với mốc truy xuất ban đầu.
+    // Chỉ dùng mốc còn công khai và đúng gallery hiện tại; gallery cũ không được loại ứng viên khác.
+    private async excludeConflictingVisualCandidates(
+        candidates: StorefrontImageSearchCandidate[],
+        conflictingIds: ReadonlySet<string>,
+    ): Promise<StorefrontImageSearchCandidate[]> {
+        if (conflictingIds.size === 0) return candidates;
+        // Khớp gần như trùng ảnh giữ ưu tiên, vì tiêu đề có thể mô tả nhiều biến thể.
+        const compatible = candidates.filter(
+            ({ productId, similarityScore }) =>
+                !conflictingIds.has(productId) ||
+                (similarityScore ?? 0) >= NEAR_EXACT_IMAGE_SCORE,
+        );
+        const [leader] = candidates;
+        if (
+            !leader ||
+            compatible.length === 0 ||
+            compatible[0]?.productId === leader.productId ||
+            leader.similarityScore === undefined
+        ) {
+            return compatible;
+        }
+
+        // Xác minh gallery của mốc để phép đo chất lượng có hiệu lực chung cho các lần đổi bộ lọc.
+        const validated = await this.searchRepository.findImageSearchProductIds(
+            { page: 1, pageSize: 1 },
+            [leader],
+        );
+        if (!validated.includes(leader.productId)) return compatible;
+
+        const minimumScore =
+            leader.similarityScore -
+            MAX_FOCUSED_REPLACEMENT_GAP -
+            SIMILARITY_COMPARISON_TOLERANCE;
+        return compatible.filter(
+            ({ similarityScore }) =>
+                similarityScore === undefined ||
+                similarityScore >= minimumScore,
+        );
+    }
+
     // Trả raw bytes trong RAM và để AI Service kiểm tra magic bytes, decode, pixel cap và ảnh động.
     private validateImageUpload(
         rawBody: unknown,
@@ -160,7 +271,7 @@ export class StorefrontImageSearchService {
         }
     }
 
-    // Catalog lọc giá, tồn kho, mô tả chữ và ảnh stale trước khi chọn kết quả đủ gần ảnh nhất.
+    // Catalog lọc giá, tồn kho và ảnh stale trước khi chọn nhóm đủ gần; mô tả chữ ưu tiên kết quả khớp.
     // Áp ngưỡng tương đối trước phân trang và giữ sort mà người dùng đã chọn.
     private async buildResponse(
         searchId: string,
@@ -199,7 +310,7 @@ export class StorefrontImageSearchService {
     }
 
     // Chọn mốc từ sản phẩm còn thỏa catalog bằng cosine toàn ảnh, độc lập với thứ tự giá/ngày.
-    // Giữ luật cũ nếu session thiếu điểm. Chỉ đối chiếu vùng chi tiết sau khi đã áp ngưỡng toàn ảnh.
+    // Giữ luật cũ nếu session thiếu điểm. Cụm ảnh đã xác nhận có thể được giữ ngoài biên thông thường.
     private keepSimilarProducts(
         eligibleProductIds: string[],
         imageCandidates: StorefrontImageSearchCandidate[],
@@ -234,7 +345,21 @@ export class StorefrontImageSearchService {
         return eligibleProductIds.filter((id) => {
             const candidate = candidateById.get(id);
             const candidateScore = candidate?.similarityScore ?? 0;
-            if (candidateScore < minimumScore) return false;
+            // Ngoài biên thông thường, cần cùng cụm hoặc đã xác minh bố cục với chính mốc còn hợp lệ.
+            if (
+                candidateScore < minimumScore &&
+                !(
+                    reference?.inSimilarImageCluster &&
+                    candidate?.inSimilarImageCluster
+                ) &&
+                !(
+                    reference &&
+                    candidate &&
+                    canKeepKeyboardLayoutCandidate(candidate, reference)
+                )
+            ) {
+                return false;
+            }
             // Mốc chưa đủ tin cậy hoặc thiếu điểm cả hai vùng thì giữ kết quả toàn ảnh.
             if (
                 bestScore < MIN_DETAIL_REFERENCE_SIMILARITY ||

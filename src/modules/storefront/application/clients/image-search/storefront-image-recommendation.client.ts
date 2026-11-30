@@ -87,6 +87,8 @@ export class StorefrontImageRecommendationClient implements StorefrontImageRecom
                 !/^[0-9a-f]{64}$/i.test(candidate.imageFingerprint) ||
                 !this.isValidSimilarityScore(candidate.similarityScore) ||
                 !this.isValidDetailScores(candidate.detailScores) ||
+                (candidate.inSimilarImageCluster !== undefined &&
+                    candidate.inSimilarImageCluster !== true) ||
                 candidate.rank !== index + 1
             ) {
                 throw new ServiceUnavailableException(
@@ -131,7 +133,7 @@ export class StorefrontImageRecommendationClient implements StorefrontImageRecom
         return value.searchId;
     }
 
-    // 404 là TTL miss; điểm hỏng hoặc lỗi dependency không được coi là một session hợp lệ.
+    // 404 là TTL miss; điểm và ID mốc bố cục hỏng là lỗi dữ liệu, không phải phiên hết hạn.
     async getSession(
         searchId: string,
     ): Promise<StorefrontImageSearchCandidate[] | null> {
@@ -180,6 +182,13 @@ export class StorefrontImageRecommendationClient implements StorefrontImageRecom
                 !/^[0-9a-f]{64}$/i.test(candidate.imageFingerprint) ||
                 !this.isValidSimilarityScore(candidate.similarityScore) ||
                 !this.isValidDetailScores(candidate.detailScores) ||
+                (candidate.inSimilarImageCluster !== undefined &&
+                    candidate.inSimilarImageCluster !== true) ||
+                (candidate.keyboardLayoutReferenceId !== undefined &&
+                    (typeof candidate.keyboardLayoutReferenceId !== 'string' ||
+                        !UUID_PATTERN.test(
+                            candidate.keyboardLayoutReferenceId,
+                        ))) ||
                 !Number.isInteger(candidate.rank) ||
                 Number(candidate.rank) <= previousRank ||
                 Number(candidate.rank) > MAX_IMAGE_CANDIDATES

@@ -2,7 +2,7 @@
 import { Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, In, Repository } from 'typeorm';
+import { Brackets, In, IsNull, Repository } from 'typeorm';
 import type { SelectQueryBuilder } from 'typeorm';
 import { Product } from '@/database/catalog/entities/product.entity';
 import { ProductImage } from '@/database/catalog/entities/product-image.entity';
@@ -20,14 +20,15 @@ import type {
 } from '@/modules/storefront/application/ports/storefront-search.repository.port';
 import type { ProductSearchSuggestion } from '@/modules/storefront/application/types/text-search/product-search-suggestion.type';
 import type { StorefrontSearchRerankProduct } from '@/modules/storefront/application/types/text-search/storefront-search-rerank-product.type';
-import type { StorefrontImageSearchCandidate } from '@/modules/storefront/application/types/image-search/image-search.type';
+import type {
+    StorefrontImageCandidateName,
+    StorefrontImageSearchCandidate,
+} from '@/modules/storefront/application/types/image-search/image-search.type';
 import { normalizeStorefrontSearchTerm } from '@/modules/storefront/application/utils/storefront-search.utils';
 
 // Adapter chỉ truy vấn sản phẩm ACTIVE; mọi match đầu vào được bind làm parameter.
 @Injectable()
-export class TypeOrmStorefrontSearchRepository
-    implements StorefrontSearchRepositoryPort
-{
+export class TypeOrmStorefrontSearchRepository implements StorefrontSearchRepositoryPort {
     constructor(
         @InjectRepository(Product)
         private readonly productRepository: Repository<Product>,
@@ -287,6 +288,24 @@ export class TypeOrmStorefrontSearchRepository
             ...imageRankIds.filter((id) => lexicalMatches.has(id)),
             ...imageRankIds.filter((id) => !lexicalMatches.has(id)),
         ];
+    }
+
+    // Chỉ trả ID và tên ứng viên public để đối chiếu loại hàng, không tải gallery hoặc dữ liệu card.
+    async findImageSearchCandidateNames(
+        candidateIds: string[],
+    ): Promise<StorefrontImageCandidateName[]> {
+        // Giới hạn metadata và kiểm tra UUID trước khi bind vào truy vấn.
+        const ids = candidateIds.slice(0, 10).filter((id) => isUUID(id));
+        if (ids.length === 0) return [];
+
+        return this.productRepository.find({
+            select: { id: true, name: true },
+            where: {
+                id: In(ids),
+                status: ProductStatus.ACTIVE,
+                deletedAt: IsNull(),
+            },
+        });
     }
 
     // Lấy autocomplete nhẹ với thumbnail duy nhất; không hydrate reviews hoặc truy vấn Order Service.

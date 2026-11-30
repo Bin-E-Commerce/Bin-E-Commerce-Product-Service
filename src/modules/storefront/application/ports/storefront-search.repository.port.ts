@@ -1,7 +1,10 @@
 // Port tìm kiếm storefront; application nhận ID đã xếp hạng, không phụ thuộc TypeORM hay SQL.
 import type { ProductSearchSuggestion } from '@/modules/storefront/application/types/text-search/product-search-suggestion.type';
 import type { StorefrontSearchRerankProduct } from '@/modules/storefront/application/types/text-search/storefront-search-rerank-product.type';
-import type { StorefrontImageSearchCandidate } from '@/modules/storefront/application/types/image-search/image-search.type';
+import type {
+    StorefrontImageCandidateName,
+    StorefrontImageSearchCandidate,
+} from '@/modules/storefront/application/types/image-search/image-search.type';
 
 export const STOREFRONT_SEARCH_REPOSITORY = Symbol(
     'STOREFRONT_SEARCH_REPOSITORY',
@@ -63,6 +66,11 @@ export interface StorefrontSearchRepositoryPort {
         filters: StorefrontSearchFilters,
         imageCandidates: StorefrontImageSearchCandidate[],
     ): Promise<string[]>;
+
+    // Đọc tên hiện hành cho shortlist nhỏ khi ảnh cần phân biệt thiết bị và phụ kiện.
+    findImageSearchCandidateNames(
+        candidateIds: string[],
+    ): Promise<StorefrontImageCandidateName[]>;
 
     // Trả sáu gợi ý tối đa, không gọi đồng bộ đánh giá hay số bán qua service khác.
     getProductSearchSuggestions(

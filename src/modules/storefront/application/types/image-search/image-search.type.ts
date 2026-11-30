@@ -8,6 +8,10 @@ export interface StorefrontImageSearchCandidate {
     rank: number;
     similarityScore?: number;
     detailScores?: [number, number];
+    // Bằng chứng cụm từ Recommendation, chỉ dùng sau khi catalog xác minh sản phẩm.
+    inSimilarImageCluster?: true;
+    // Mốc keycap đã được dùng để đối chiếu hai vùng khi ưu tiên bàn phím.
+    keyboardLayoutReferenceId?: string;
 }
 
 export interface StorefrontImageEmbedding {
@@ -20,10 +24,18 @@ export interface StorefrontImageEmbedding {
     strongMatchRequired?: boolean;
 }
 
+export interface StorefrontImageCandidateName {
+    id: string;
+    name: string;
+}
+
 // Product bổ sung ý định vùng chọn sau khi nhận embedding, độc lập với bằng chứng của model.
 export type StorefrontImageCandidateQuery = StorefrontImageEmbedding & {
     focusedRegion?: true;
 };
+
+export type KeyboardVisualIntent =
+    'confident' | 'close-candidate' | 'detail-confirmed' | 'layout-confirmed';
 
 export interface StorefrontImageSearchFilters {
     imageScope?: 'region';
