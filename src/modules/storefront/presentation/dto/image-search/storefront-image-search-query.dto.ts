@@ -4,6 +4,7 @@ import { BadRequestException } from '@nestjs/common';
 import {
     IsBoolean,
     IsEnum,
+    IsIn,
     IsInt,
     IsNumber,
     IsOptional,
@@ -16,6 +17,11 @@ import {
 import { StorefrontSort } from '@/database/catalog/enums/storefront-sort.enum';
 
 export class StorefrontImageSearchQueryDto {
+    // Tín hiệu từ lần upload crop. Các client cũ bỏ trường này và dùng chính sách toàn ảnh.
+    @IsOptional()
+    @IsIn(['region'])
+    imageScope?: 'region';
+
     @IsOptional()
     @IsString()
     @MaxLength(120)

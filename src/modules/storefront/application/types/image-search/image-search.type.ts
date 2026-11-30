@@ -20,7 +20,13 @@ export interface StorefrontImageEmbedding {
     strongMatchRequired?: boolean;
 }
 
+// Product bổ sung ý định vùng chọn sau khi nhận embedding, độc lập với bằng chứng của model.
+export type StorefrontImageCandidateQuery = StorefrontImageEmbedding & {
+    focusedRegion?: true;
+};
+
 export interface StorefrontImageSearchFilters {
+    imageScope?: 'region';
     search?: string;
     categoryId?: string;
     sellerShopId?: string;

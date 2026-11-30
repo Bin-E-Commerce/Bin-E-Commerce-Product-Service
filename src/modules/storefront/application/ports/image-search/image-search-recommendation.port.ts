@@ -1,6 +1,6 @@
 // Port Recommendation candidate/session giữ vector search và Redis ngoài use case storefront.
 import type {
-    StorefrontImageEmbedding,
+    StorefrontImageCandidateQuery,
     StorefrontImageSearchCandidate,
 } from '@/modules/storefront/application/types/image-search/image-search.type';
 
@@ -10,7 +10,7 @@ export const STOREFRONT_IMAGE_RECOMMENDATION = Symbol(
 
 export interface StorefrontImageRecommendationPort {
     findCandidates(
-        embedding: StorefrontImageEmbedding,
+        query: StorefrontImageCandidateQuery,
     ): Promise<StorefrontImageSearchCandidate[]>;
     createSession(
         candidates: StorefrontImageSearchCandidate[],

@@ -3,7 +3,7 @@ import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { StorefrontImageRecommendationPort } from '@/modules/storefront/application/ports/image-search/image-search-recommendation.port';
 import type {
-    StorefrontImageEmbedding,
+    StorefrontImageCandidateQuery,
     StorefrontImageSearchCandidate,
 } from '@/modules/storefront/application/types/image-search/image-search.type';
 
@@ -14,9 +14,7 @@ const UUID_PATTERN =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 @Injectable()
-export class StorefrontImageRecommendationClient
-    implements StorefrontImageRecommendationPort
-{
+export class StorefrontImageRecommendationClient implements StorefrontImageRecommendationPort {
     private readonly baseUrl: string;
     private readonly token: string;
 
@@ -28,11 +26,12 @@ export class StorefrontImageRecommendationClient
         this.token = config.get<string>('INTERNAL_SERVICE_TOKEN', '');
     }
 
-    // Nhận thứ hạng và cosine đã kiểm tra, dùng rank đơn thuần nếu Recommendation cũ chưa trả điểm.
+    // Gửi ý định vùng chọn cùng vector; cờ chỉ có mặt trên lượt tìm ảnh đã xác nhận crop.
+    // Nhận thứ hạng và cosine đã kiểm tra, giữ tương thích response cũ chưa có điểm.
     async findCandidates(
-        embedding: StorefrontImageEmbedding,
+        embedding: StorefrontImageCandidateQuery,
     ): Promise<StorefrontImageSearchCandidate[]> {
-        // Nhánh có hai vùng hoặc hai góc xoay dùng thêm thời gian cho batch Qdrant; session giữ timeout cũ.
+        // Vùng chọn mơ hồ có thể đọc gallery thêm một lần, dùng ngân sách thời gian như nhánh batch.
         const response = await this.request(
             '/api/v1/recommendation/catalog/image-search/candidates',
             'POST',
@@ -43,9 +42,12 @@ export class StorefrontImageRecommendationClient
                 detailVectors: embedding.detailVectors,
                 rotationVectors: embedding.rotationVectors,
                 strongMatchRequired: embedding.strongMatchRequired,
+                focusedRegion: embedding.focusedRegion,
                 limit: MAX_IMAGE_CANDIDATES,
             },
-            embedding.detailVectors || embedding.rotationVectors
+            embedding.detailVectors ||
+                embedding.rotationVectors ||
+                embedding.focusedRegion
                 ? RECOMMENDATION_AUXILIARY_SEARCH_TIMEOUT_MS
                 : RECOMMENDATION_TIMEOUT_MS,
         );

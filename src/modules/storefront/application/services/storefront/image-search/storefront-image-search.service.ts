@@ -60,7 +60,8 @@ export class StorefrontImageSearchService {
         private readonly products: StorefrontProductsService,
     ) {}
 
-    // POST validate boundary trước, sau đó embed và lưu candidate IDs để request sau không phải gửi ảnh lại.
+    // POST validate ảnh, tạo vector và lưu thứ hạng ứng viên để dùng lại khi phân trang.
+    // Vùng chọn chỉ yêu cầu xác nhận ảnh chặt hơn khi không có mô tả chữ hỗ trợ.
     async createSearch(
         rawBody: unknown,
         rawContentType: string | undefined,
@@ -76,8 +77,12 @@ export class StorefrontImageSearchService {
                 image.body,
                 image.contentType,
             );
-            imageCandidates =
-                await this.recommendation.findCandidates(embedding);
+            imageCandidates = await this.recommendation.findCandidates({
+                ...embedding,
+                ...(filters.imageScope === 'region' && !this.hasText(filters)
+                    ? { focusedRegion: true as const }
+                    : {}),
+            });
             searchId = await this.recommendation.createSession(imageCandidates);
         } catch (error) {
             if (error instanceof BadRequestException) throw error;
