@@ -10,6 +10,7 @@ describe('InternalSellerInventoryService', () => {
     let productRepository: { createQueryBuilder: jest.Mock };
     let transaction: jest.Mock;
     let catalogEvents: { publishForVariants: jest.Mock };
+    let mockSellerCatalog: { listActiveVariants: jest.Mock };
     let target: InternalSellerInventoryService;
 
     // Mô phỏng Unit of Work để các assertions xác nhận cả hai bản ghi và event outbox đi qua cùng transaction manager.
@@ -42,12 +43,14 @@ describe('InternalSellerInventoryService', () => {
         catalogEvents = {
             publishForVariants: jest.fn().mockResolvedValue(undefined),
         };
+        mockSellerCatalog = { listActiveVariants: jest.fn() };
         target = new InternalSellerInventoryService(
             productRepository as never,
             {} as never,
             {} as never,
             { transaction } as never,
             catalogEvents as unknown as CatalogEventPublisherService,
+            mockSellerCatalog as never,
         );
     });
 
@@ -166,58 +169,26 @@ describe('InternalSellerInventoryService', () => {
         });
     });
 
-    // Truy vấn ứng viên xả hàng phải có scope owner/shop, chỉ lấy trạng thái đang bán và dùng sentinel phân trang ổn định.
-    it('returns a bounded active-variant page scoped to the seller shop', async () => {
-        const row = {
-            productId: 'product-1',
-            productName: 'Áo thun',
-            variantId: 'variant-1',
-            variantName: 'Đen / M',
-            sku: 'SKU-1',
-            sellerSku: null,
-            price: '200000.00',
-            available: '12',
-        };
-        const query = {
-            innerJoin: jest.fn().mockReturnThis(),
-            leftJoin: jest.fn().mockReturnThis(),
-            select: jest.fn().mockReturnThis(),
-            addSelect: jest.fn().mockReturnThis(),
-            where: jest.fn().mockReturnThis(),
-            andWhere: jest.fn().mockReturnThis(),
-            orderBy: jest.fn().mockReturnThis(),
-            addOrderBy: jest.fn().mockReturnThis(),
-            offset: jest.fn().mockReturnThis(),
-            limit: jest.fn().mockReturnThis(),
-            getRawMany: jest.fn().mockResolvedValue([row, { ...row, variantId: 'variant-2' }]),
-        };
-        productRepository.createQueryBuilder.mockReturnValue(query);
+    // Giới hạn đầu vào trước khi chuyển đúng owner và shop sang cổng đọc catalog.
+    it('bounds pagination before querying clearance variants', async () => {
+        mockSellerCatalog.listActiveVariants.mockResolvedValue({
+            items: [],
+            hasMore: false,
+        });
 
         const result = await target.listActiveVariants({
             shopId: 'shop-1',
             ownerUserId: 'owner-1',
-            offset: 100,
-            limit: 1,
+            offset: -1,
+            limit: 200,
         });
 
-        expect(query.limit).toHaveBeenCalledWith(2);
-        expect(query.offset).toHaveBeenCalledWith(100);
-        expect(query.orderBy).toHaveBeenCalledWith('product.id', 'ASC');
-        expect(query.addOrderBy).toHaveBeenCalledWith('variant.id', 'ASC');
-        expect(result).toEqual({
-            hasMore: true,
-            items: [
-                {
-                    productId: 'product-1',
-                    productName: 'Áo thun',
-                    variantId: 'variant-1',
-                    variantName: 'Đen / M',
-                    sku: 'SKU-1',
-                    sellerSku: null,
-                    price: 200000,
-                    available: 12,
-                },
-            ],
+        expect(result).toEqual({ items: [], hasMore: false });
+        expect(mockSellerCatalog.listActiveVariants).toHaveBeenCalledWith({
+            shopId: 'shop-1',
+            ownerUserId: 'owner-1',
+            offset: 0,
+            limit: 100,
         });
     });
 

@@ -6,7 +6,11 @@ import { ProductVariantStatus } from '@/database/catalog/enums/product-variant-s
 import { TypeOrmInternalSellerProductCatalogRepository } from '@/modules/internal/infrastructure/repositories/typeorm-internal-seller-product-catalog.repository';
 
 describe('TypeOrmInternalSellerProductCatalogRepository', () => {
-    let mockProductRepository: { findAndCount: jest.Mock; find: jest.Mock };
+    let mockProductRepository: {
+        findAndCount: jest.Mock;
+        find: jest.Mock;
+        createQueryBuilder: jest.Mock;
+    };
     let target: TypeOrmInternalSellerProductCatalogRepository;
 
     // Mỗi ca dùng entity snapshot riêng để xác nhận mapper và scope không phụ thuộc trạng thái giữa các test.
@@ -14,6 +18,7 @@ describe('TypeOrmInternalSellerProductCatalogRepository', () => {
         mockProductRepository = {
             findAndCount: jest.fn(),
             find: jest.fn(),
+            createQueryBuilder: jest.fn(),
         };
         target = new TypeOrmInternalSellerProductCatalogRepository(
             mockProductRepository as never,
@@ -212,5 +217,76 @@ describe('TypeOrmInternalSellerProductCatalogRepository', () => {
         ]);
         expect(result.totalCount).toBe(4);
         expect(result.hasMore).toBe(false);
+    });
+
+    // Truy vấn ứng viên xả hàng phải có scope owner/shop, chỉ lấy trạng thái đang bán và dùng sentinel phân trang ổn định.
+    it('returns a bounded active-variant page scoped to the seller shop', async () => {
+        const row = {
+            productId: 'product-1',
+            productName: 'Áo thun',
+            variantId: 'variant-1',
+            variantName: 'Đen / M',
+            sku: 'SKU-1',
+            sellerSku: null,
+            price: '200000.00',
+            thumbnailUrl: 'https://cdn.test/variant.jpg',
+            available: '12',
+        };
+        const query = {
+            innerJoin: jest.fn().mockReturnThis(),
+            leftJoin: jest.fn().mockReturnThis(),
+            select: jest.fn().mockReturnThis(),
+            addSelect: jest.fn().mockReturnThis(),
+            where: jest.fn().mockReturnThis(),
+            andWhere: jest.fn().mockReturnThis(),
+            orderBy: jest.fn().mockReturnThis(),
+            addOrderBy: jest.fn().mockReturnThis(),
+            offset: jest.fn().mockReturnThis(),
+            limit: jest.fn().mockReturnThis(),
+            getRawMany: jest
+                .fn()
+                .mockResolvedValue([row, { ...row, variantId: 'variant-2' }]),
+        };
+        mockProductRepository.createQueryBuilder.mockReturnValue(query);
+
+        const result = await target.listActiveVariants({
+            shopId: 'shop-1',
+            ownerUserId: 'owner-1',
+            offset: 100,
+            limit: 1,
+        });
+
+        expect(query.where).toHaveBeenCalledWith(
+            'product.seller_shop_id = :shopId',
+            { shopId: 'shop-1' },
+        );
+        expect(query.andWhere).toHaveBeenCalledWith(
+            'product.seller_owner_id = :ownerUserId',
+            { ownerUserId: 'owner-1' },
+        );
+        expect(query.addSelect).toHaveBeenCalledWith(
+            expect.stringContaining('variant.image_url'),
+            'thumbnailUrl',
+        );
+        expect(query.limit).toHaveBeenCalledWith(2);
+        expect(query.offset).toHaveBeenCalledWith(100);
+        expect(query.orderBy).toHaveBeenCalledWith('product.id', 'ASC');
+        expect(query.addOrderBy).toHaveBeenCalledWith('variant.id', 'ASC');
+        expect(result).toEqual({
+            hasMore: true,
+            items: [
+                {
+                    productId: 'product-1',
+                    productName: 'Áo thun',
+                    variantId: 'variant-1',
+                    variantName: 'Đen / M',
+                    sku: 'SKU-1',
+                    sellerSku: null,
+                    price: 200000,
+                    thumbnailUrl: 'https://cdn.test/variant.jpg',
+                    available: 12,
+                },
+            ],
+        });
     });
 });

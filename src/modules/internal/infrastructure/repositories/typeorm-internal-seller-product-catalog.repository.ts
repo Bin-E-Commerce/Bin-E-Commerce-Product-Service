@@ -11,11 +11,14 @@ import type { InternalSellerProductCatalogRepositoryPort } from '@/modules/inter
 import type {
     InternalSellerProductCatalogItem,
     InternalSellerProductCatalogSnapshot,
+    SellerActiveVariantResult,
 } from '@/modules/internal/application/types/internal-seller-product-catalog.type';
 
 // Adapter sở hữu toàn bộ relation load, tenant filter và projection từ entity sang read model.
 @Injectable()
-export class TypeOrmInternalSellerProductCatalogRepository implements InternalSellerProductCatalogRepositoryPort {
+export class TypeOrmInternalSellerProductCatalogRepository
+    implements InternalSellerProductCatalogRepositoryPort
+{
     constructor(
         @InjectRepository(Product)
         private readonly productRepository: Repository<Product>,
@@ -188,5 +191,84 @@ export class TypeOrmInternalSellerProductCatalogRepository implements InternalSe
             // So sánh với vị trí cuối trang, không so tổng shop với riêng số dòng của trang hiện tại.
             hasMore: offset + items.length < totalCount,
         };
+    }
+
+    // Trả từng trang biến thể đang bán để Agent rà toàn shop mà không bị catalog insight giới hạn tổng variant.
+    // Chỉ lấy record có cả shop lẫn owner khớp; legacy không gắn shop bị loại vì Order Service không thể gán sale cho shop đó.
+    async listActiveVariants(input: {
+        shopId: string;
+        ownerUserId: string;
+        offset: number;
+        limit: number;
+    }): Promise<{ items: SellerActiveVariantResult[]; hasMore: boolean }> {
+        const rows = await this.productRepository
+            .createQueryBuilder('product')
+            .innerJoin('product.variants', 'variant')
+            .leftJoin('variant.inventory', 'inventory')
+            .select('product.id', 'productId')
+            .addSelect('product.name', 'productName')
+            .addSelect('variant.id', 'variantId')
+            .addSelect('variant.name', 'variantName')
+            .addSelect('variant.sku', 'sku')
+            .addSelect('variant.sellerSku', 'sellerSku')
+            .addSelect('variant.price', 'price')
+            // Lấy một thumbnail theo thứ tự ưu tiên trong subquery để join ảnh không nhân đôi dòng SKU trước LIMIT.
+            .addSelect(
+                `COALESCE(NULLIF(variant.image_url, ''), (
+                    SELECT pic.image_url FROM product_images pic
+                    WHERE pic.product_id = product.id
+                      AND (pic.variant_id = variant.id OR pic.variant_id IS NULL)
+                    ORDER BY (pic.variant_id IS NOT NULL) DESC, pic.is_thumbnail DESC, pic.sort_order ASC, pic.id ASC
+                    LIMIT 1
+                ))`,
+                'thumbnailUrl',
+            )
+            .addSelect(
+                'COALESCE(inventory.quantityAvailable, variant.stockQuantity, 0)',
+                'available',
+            )
+            .where('product.seller_shop_id = :shopId', {
+                shopId: input.shopId,
+            })
+            .andWhere('product.seller_owner_id = :ownerUserId', {
+                ownerUserId: input.ownerUserId,
+            })
+            .andWhere('product.status = :productStatus', {
+                productStatus: ProductStatus.ACTIVE,
+            })
+            .andWhere('variant.status = :variantStatus', {
+                variantStatus: ProductVariantStatus.ACTIVE,
+            })
+            .orderBy('product.id', 'ASC')
+            .addOrderBy('variant.id', 'ASC')
+            .offset(input.offset)
+            .limit(input.limit + 1)
+            .getRawMany<Record<string, string>>();
+        const hasMore = rows.length > input.limit;
+        const items = rows.slice(0, input.limit).flatMap((row) => {
+            if (
+                !row.productId ||
+                !row.productName ||
+                !row.variantId ||
+                !row.variantName ||
+                !row.sku
+            ) {
+                return [];
+            }
+            return [
+                {
+                    productId: row.productId,
+                    productName: row.productName,
+                    variantId: row.variantId,
+                    variantName: row.variantName,
+                    sku: row.sku,
+                    sellerSku: row.sellerSku || null,
+                    price: Number(row.price),
+                    thumbnailUrl: row.thumbnailUrl ?? null,
+                    available: Number(row.available),
+                },
+            ];
+        });
+        return { items, hasMore };
     }
 }

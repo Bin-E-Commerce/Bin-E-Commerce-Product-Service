@@ -44,3 +44,16 @@ export interface InternalSellerProductCatalogSnapshot {
     totalCount: number;
     hasMore: boolean;
 }
+
+// Trang biến thể bán được có giá và thumbnail cùng snapshot cho preview xả hàng.
+export interface SellerActiveVariantResult {
+    productId: string;
+    productName: string;
+    variantId: string;
+    variantName: string;
+    sku: string;
+    sellerSku: string | null;
+    price: number;
+    available: number;
+    thumbnailUrl: string | null;
+}

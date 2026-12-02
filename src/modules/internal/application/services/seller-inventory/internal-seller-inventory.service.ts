@@ -2,6 +2,7 @@
 import {
     BadRequestException,
     ConflictException,
+    Inject,
     Injectable,
     NotFoundException,
 } from '@nestjs/common';
@@ -13,6 +14,12 @@ import { ProductVariant } from '@/database/catalog/entities/product-variant.enti
 import { ProductStatus } from '@/database/catalog/enums/product-status.enum';
 import { ProductVariantStatus } from '@/database/catalog/enums/product-variant-status.enum';
 import { CatalogEventPublisherService } from '@/modules/seller-products/application/services/events/catalog-event-publisher.service';
+
+import {
+    INTERNAL_SELLER_PRODUCT_CATALOG_REPOSITORY,
+    type InternalSellerProductCatalogRepositoryPort,
+} from '@/modules/internal/application/ports/internal-seller-product-catalog.repository.port';
+import type { SellerActiveVariantResult } from '@/modules/internal/application/types/internal-seller-product-catalog.type';
 
 export interface SellerInventorySearchResult {
     productId: string;
@@ -38,17 +45,6 @@ export interface SellerLowStockResult {
     lowStockThreshold: number;
 }
 
-export interface SellerActiveVariantResult {
-    productId: string;
-    productName: string;
-    variantId: string;
-    variantName: string;
-    sku: string;
-    sellerSku: string | null;
-    price: number;
-    available: number;
-}
-
 @Injectable()
 // Application service sở hữu truy vấn và transaction tồn kho; mọi read/write đều buộc theo owner, shop và variant.
 export class InternalSellerInventoryService {
@@ -61,6 +57,8 @@ export class InternalSellerInventoryService {
         private readonly inventoryRepository: Repository<Inventory>,
         private readonly dataSource: DataSource,
         private readonly catalogEvents: CatalogEventPublisherService,
+        @Inject(INTERNAL_SELLER_PRODUCT_CATALOG_REPOSITORY)
+        private readonly sellerCatalog: InternalSellerProductCatalogRepositoryPort,
     ) {}
 
     // Tìm tối đa mười biến thể theo tên/SKU trong shop đã được resolve; không trả biến thể inactive hoặc shop khác.
@@ -175,77 +173,23 @@ export class InternalSellerInventoryService {
         });
     }
 
-    // Trả từng trang biến thể đang bán để Agent rà toàn shop mà không bị catalog insight giới hạn tổng variant.
-    // Chỉ lấy record có cả shop lẫn owner khớp; legacy không gắn shop bị loại vì Order Service không thể gán sale cho shop đó.
+    // Chuẩn hóa giới hạn trang trước khi repository đọc các SKU vừa khớp shop vừa khớp chủ sở hữu.
+    // Trả snapshot chỉ đọc cho Agent để giá, tồn và ảnh của biến thể đi cùng một trang.
     async listActiveVariants(input: {
         shopId: string;
         ownerUserId: string;
         offset: number;
         limit: number;
     }): Promise<{ items: SellerActiveVariantResult[]; hasMore: boolean }> {
-        const safeOffset = Number.isSafeInteger(input.offset)
-            ? Math.max(0, input.offset)
-            : 0;
-        const safeLimit = Number.isSafeInteger(input.limit)
-            ? Math.min(100, Math.max(1, input.limit))
-            : 100;
-        const rows = await this.productRepository
-            .createQueryBuilder('product')
-            .innerJoin('product.variants', 'variant')
-            .leftJoin('variant.inventory', 'inventory')
-            .select('product.id', 'productId')
-            .addSelect('product.name', 'productName')
-            .addSelect('variant.id', 'variantId')
-            .addSelect('variant.name', 'variantName')
-            .addSelect('variant.sku', 'sku')
-            .addSelect('variant.sellerSku', 'sellerSku')
-            .addSelect('variant.price', 'price')
-            .addSelect(
-                'COALESCE(inventory.quantityAvailable, variant.stockQuantity, 0)',
-                'available',
-            )
-            .where('product.seller_shop_id = :shopId', {
-                shopId: input.shopId,
-            })
-            .andWhere('product.seller_owner_id = :ownerUserId', {
-                ownerUserId: input.ownerUserId,
-            })
-            .andWhere('product.status = :productStatus', {
-                productStatus: ProductStatus.ACTIVE,
-            })
-            .andWhere('variant.status = :variantStatus', {
-                variantStatus: ProductVariantStatus.ACTIVE,
-            })
-            .orderBy('product.id', 'ASC')
-            .addOrderBy('variant.id', 'ASC')
-            .offset(safeOffset)
-            .limit(safeLimit + 1)
-            .getRawMany<Record<string, string>>();
-        const hasMore = rows.length > safeLimit;
-        const items = rows.slice(0, safeLimit).flatMap((row) => {
-            if (
-                !row.productId ||
-                !row.productName ||
-                !row.variantId ||
-                !row.variantName ||
-                !row.sku
-            ) {
-                return [];
-            }
-            return [
-                {
-                    productId: row.productId,
-                    productName: row.productName,
-                    variantId: row.variantId,
-                    variantName: row.variantName,
-                    sku: row.sku,
-                    sellerSku: row.sellerSku || null,
-                    price: Number(row.price),
-                    available: Number(row.available),
-                },
-            ];
+        return this.sellerCatalog.listActiveVariants({
+            ...input,
+            offset: Number.isSafeInteger(input.offset)
+                ? Math.max(0, input.offset)
+                : 0,
+            limit: Number.isSafeInteger(input.limit)
+                ? Math.min(100, Math.max(1, input.limit))
+                : 100,
         });
-        return { items, hasMore };
     }
 
     // Lấy trang biến thể sắp hết bằng điều kiện SQL để không phải tải variantLimit của catalog vào bộ nhớ Seller Service.
